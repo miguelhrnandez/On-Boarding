@@ -894,6 +894,10 @@ th{text-transform:none;letter-spacing:0;font-size:12px;font-weight:600}
 .ini-ok .big{display:none}
 .kv dt{text-transform:none;letter-spacing:0;font-size:12px}
 /* Logros */
+.chip-xl{background:color-mix(in srgb,#1D6FA5 12%,var(--surface));color:#1D5F8F;border-color:color-mix(in srgb,#1D6FA5 35%,var(--line))}
+.chip-xl i{background:#1D6FA5}
+tr.xlrow td{background:color-mix(in srgb,#1D6FA5 4%,transparent)}
+#xl_pega{width:100%;font:13px var(--f-mono,monospace)}
 .lg-guia{padding:0;overflow:hidden}
 .lg-guia>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:12px;padding:16px 20px;font-weight:700;font-size:16px}
 .lg-guia>summary::-webkit-details-marker{display:none}
@@ -1394,7 +1398,7 @@ async function updComp(e, cid, patch) {
 const firmaMontos = e => JSON.stringify([e.cuotaAsesor||0, e.cuotaFinal||0, e.ahorro||0]);
 const firmaPago = g => JSON.stringify([g.tipo, g.fecha || '', g.moneda || 'ARS', g.moneda === 'USD' ? g.montoUsd || 0 : g.monto || 0]);
 
-const CHIP = {ok:['ok','Sin errores'], falla:['bad','Con falla'], incompleto:['warn','Incompleto'], borrador:['muted','Borrador'], pendiente:['warn','Por revisar'], aprobada:['ok','Comisión aprobada'], observada:['bad','Observada'], fuera:['muted','Fuera de plazo'], pago_pendiente:['acc','Referencia · falta el pago']};
+const CHIP = {ok:['ok','Sin errores'], falla:['bad','Con falla'], incompleto:['warn','Incompleto'], borrador:['muted','Borrador'], pendiente:['warn','Por revisar'], aprobada:['ok','Comisión aprobada'], observada:['bad','Observada'], fuera:['muted','Fuera de plazo'], pago_pendiente:['acc','Referencia · falta el pago'], excel:['xl','Del Excel'], excel_pend:['muted','Excel · sin chequear']};
 const chip = (k, txt) => { const [c, l] = CHIP[k] || ['muted', k]; return `<span class="chip chip-${c}"><i></i>${esc(txt || l)}</span>`; };
 
 function listaNombres(base, campo) {
@@ -1997,6 +2001,7 @@ function renderFiltros() {
   const esp = especialistas(), suc = sucursales();
   const mset = new Set(monthsBack(12)); const cur = hoy().slice(0, 7);
   for (const e of S.E) { if (e.fecha) mset.add(e.fecha.slice(0, 7)); for (const g of e.gestiones || []) { if (g.fecha) mset.add(g.fecha.slice(0, 7)); if (g.fechaAcuerdo) mset.add(g.fechaAcuerdo.slice(0, 7)); } for (const k of comps(e)) if (k.acuerdo) mset.add(k.acuerdo.slice(0, 7)); }
+  for (const x of xlFilas()) if (xlMes(x) && xlMes(x) <= cur) mset.add(xlMes(x));
   const meses = [...mset].sort().reverse();
   $('#dl_equipo').innerHTML = esp.map(n => `<option value="${esc(n)}"></option>`).join('');
   $('#dl_asesores').innerHTML = asesores().map(n => `<option value="${esc(n)}"></option>`).join('');
@@ -2233,7 +2238,73 @@ function bindDetalle() {
 }
 
 /* ---------- Vista: Comisiones ---------- */
-function filasComision(mes, esp) {
+/* ---------- Cobros del Excel de seguimiento ---------- */
+const sinAc = x => norm(x).normalize('NFD').replace(/[̀-ͯ]/g, '');
+const xlFilas = () => S.xl?.filas || [];
+const xlMes = x => (x.p || x.a || '').slice(0, 7);
+function xlEsp(o) { const t = sinAc(o).split(' ')[0]; return equipo().find(n => sinAc(n).split(' ')[0] === t) || ''; }
+function xlTipo(k) { k = sinAc(k); return /venta/.test(k) ? 'venta' : /pozo/.test(k) ? 'pozo' : /ahorro/.test(k) && /delta/.test(k) ? 'mixto' : /ahorro/.test(k) ? 'ahorro' : /delta|incremento/.test(k) ? 'incremento' : 'otro'; }
+const XL_CONC = {venta: 'Venta', pozo: 'Pasaje a pozo', mixto: 'Ahorro e incremento', ahorro: 'Ahorro', incremento: 'Incremento de cuota', otro: 'Cobro'};
+const xlTok = c => new Set(sinAc(c).split(/[^a-zñ]+/).filter(t => t.length > 2));
+function mismoCli(a, b) { const A = xlTok(a), B = xlTok(b); let n = 0; for (const t of A) if (B.has(t)) n++; return n >= 2 || (n >= 1 && Math.min(A.size, B.size) === 1); }
+// Cobros del Excel de esa persona y mes que no están cargados en la página
+function xlNoCargados(esp, mes) {
+  const xs = xlFilas().filter(x => xlMes(x) === mes && norm(xlEsp(x.o)) === norm(esp));
+  if (!xs.length) return [];
+  const pag = [];
+  for (const e of S.E) { if (norm(e.especialista) !== norm(esp)) continue; for (const it of comision(e).items) if ((it.mesCom || it.fecha || '').slice(0, 7) === mes) pag.push({cli: e.cliente || '', tipo: it.tipo, monto: it.monto, usado: false}); }
+  return xs.filter(x => { const t = xlTipo(x.k); if (t === 'venta' || t === 'pozo' || t === 'otro') return true;
+    const c = pag.filter(p => !p.usado && mismoCli(p.cli, x.c) && (t === 'mixto' || p.tipo === t)).sort((a, b) => Math.abs(a.monto - x.m) - Math.abs(b.monto - x.m))[0];
+    if (c) { c.usado = true; return false; } return true; });
+}
+const xlCubre = mes => (S.xl?.meses || []).includes(mes);
+function parseTsv(txt) {
+  const out = []; let row = [], cel = '', i = 0, q = false; txt = txt.replace(/\r\n?/g, '\n');
+  while (i < txt.length) { const ch = txt[i];
+    if (q) { if (ch === '"') { if (txt[i + 1] === '"') { cel += '"'; i += 2; continue; } q = false; i++; continue; } cel += ch; i++; continue; }
+    if (ch === '"' && cel === '') { q = true; i++; continue; }
+    if (ch === '\t') { row.push(cel); cel = ''; i++; continue; }
+    if (ch === '\n') { row.push(cel); out.push(row); row = []; cel = ''; i++; continue; }
+    cel += ch; i++; }
+  if (cel !== '' || row.length) { row.push(cel); out.push(row); }
+  return out;
+}
+function parseXl(txt) {
+  const fe = v => { v = (v || '').trim(); let m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); if (m) return `${m[3]}-${pad(+m[2])}-${pad(+m[1])}`; m = v.match(/^\d{4}-\d{2}-\d{2}/); return m ? m[0] : ''; };
+  const nm = v => +String(v || '').split(',')[0].replace(/[^\d]/g, '') || 0;
+  const filas = [];
+  for (let f of parseTsv(txt)) {
+    f = f.map(x => (x || '').replace(/\s+/g, ' ').trim());
+    if (f.length >= 8 && /^\d{1,4}$/.test(f[0]) && !fe(f[0]) && (fe(f[1]) || fe(f[2]))) f = f.slice(1); // con número de fila adelante
+    if (f.length < 7) continue;
+    const a = fe(f[0]), p = fe(f[1]); if (!a && !p) continue; if (!f[3]) continue;
+    filas.push({a, p, c: f[2], o: f[3], k: f[4], m: nm(f[5]), g: nm(f[6])});
+  }
+  return filas;
+}
+async function importarXl() {
+  const txt = $('#xl_pega').value; const nuevas = parseXl(txt);
+  if (!nuevas.length) { $('#xlMsg').textContent = 'No se encontraron filas. Copiar desde la columna A (fecha de alta) hasta la G (comisión).'; return; }
+  const meses = new Set(nuevas.map(xlMes));
+  const filas = [...xlFilas().filter(x => !meses.has(xlMes(x))), ...nuevas].sort((a, b) => (a.p || a.a).localeCompare(b.p || b.a));
+  const btn = $('#btnXl'); btn.disabled = true;
+  try {
+    await conReintento(() => S.db.doc('ajustes/excel').set({filas, meses: [...new Set(filas.map(xlMes))].sort(), actualizado: new Date().toISOString(), por: S.uid ?? null}));
+    $('#xl_pega').value = ''; const sinEq = nuevas.filter(x => !xlEsp(x.o)).length;
+    S.xl = {...(S.xl || {}), filas, meses: [...new Set(filas.map(xlMes))].sort(), actualizado: new Date().toISOString()};
+    toast(`Se importaron ${nuevas.length} cobros de ${[...meses].sort().map(mesLabel).join(', ')}.`);
+    btn.blur(); if (!S.ajDirty) renderAjustes();
+    if ($('#xlMsg')) $('#xlMsg').textContent = sinEq ? `${sinEq} filas son de personas que no están en la lista de asesores OB y no se muestran.` : '';
+  } catch (err) { errorEscritura(err); } finally { btn.disabled = false; }
+}
+function xlCardHtml() {
+  const f = xlFilas(), ms = S.xl?.meses || [];
+  return `<section class="card"><div class="card-h"><h3><span class="emo" aria-hidden="true">📥</span> Cobros del Excel de seguimiento</h3><p>Copiar de la hoja «Seguimiento de pago» las filas de las columnas A a G (fecha de alta, fecha de pago, cliente, onboarder, concepto, monto y comisión) y pegarlas acá. Pegar solo las filas chequeadas (las coloreadas). Los meses que se pegan reemplazan a los que ya estaban. En Comisiones y en Logros aparecen los cobros que no están cargados en la página.</p></div>
+    <p class="note">${f.length ? `Hay ${f.length} cobros importados${f.some(x => x.ok === false) ? `, ${f.filter(x => x.ok === false).length} sin chequear` : ''} (${ms.length > 2 ? mesLabel(ms[0]) + ' a ' + mesLabel(ms[ms.length - 1]) : ms.map(mesLabel).join(' y ')}). Última importación: ${fd(S.xl.actualizado.slice(0, 10))}.` : 'Todavía no se importó ningún cobro.'}</p>
+    <textarea id="xl_pega" rows="5" placeholder="Pegar acá las filas copiadas del Excel" aria-label="Filas copiadas del Excel"></textarea>
+    <div class="row" style="margin-top:10px"><button class="btn btn-primary" id="btnXl" type="button"${S.db && S.canWrite ? '' : ' disabled'}>Importar cobros</button><span class="note" id="xlMsg" role="status"></span></div></section>`;
+}
+function filasComision(mes, esp, conXl) {
   const rows = [];
   for (const e of S.E) {
     if (esp && norm(e.especialista) !== norm(esp)) continue;
@@ -2241,6 +2312,8 @@ function filasComision(mes, esp) {
     for (const it of c.items) if ((it.mesCom || it.fecha || '').startsWith(mes)) rows.push({e, it, st: estadoComision(e, it), lim: c.limite, pct: c.pct});
     if (e.estado === 'final') for (const it of c.pactados) if ((it.mesCom || '').startsWith(mes)) rows.push({e, it, st: estadoComision(e, it), lim: c.limite, pct: c.pct});
   }
+  if (conXl) for (const n of (esp ? [esp] : equipo())) for (const x of xlNoCargados(n, mes)) { const t = xlTipo(x.k);
+    rows.push({e: {id: '', cliente: x.c || 'Sin nombre en el Excel', especialista: n, sucursal: '', asesor: '', dni: ''}, it: {concepto: XL_CONC[t], tipo: t === 'ahorro' ? 'ahorro' : 'incremento', fecha: x.p || x.a, mesCom: x.p || x.a, alta: x.a, monto: x.m, comision: x.g, dentro: true, moneda: 'ARS', xl: true}, st: x.ok === false ? 'excel_pend' : 'excel', lim: '', pct: x.m ? Math.round(x.g / x.m * 100) : 0}); }
   return rows.sort((a, b) => (a.e.especialista || '').localeCompare(b.e.especialista || '', 'es') || (a.it.mesCom || a.it.fecha || '').localeCompare(b.it.mesCom || b.it.fecha || ''));
 }
 function renderComisiones() {
@@ -2251,15 +2324,16 @@ function renderComisiones() {
   const mes = $('#fc_mes').value || monthsBack(1)[0];
   const esp = esResp() ? $('#fc_esp').value : miNombre();
   if (!esResp() && !miNombre()) { out.innerHTML = vacioIdentidad(); return; }
-  const rows = filasComision(mes, esp);
+  const rows = filasComision(mes, esp, true);
   const sum = f => rows.filter(f).reduce((a, r) => a + r.it.comision, 0);
-  const valid = r => ['pendiente', 'aprobada', 'observada'].includes(r.st);
+  const valid = r => ['pendiente', 'aprobada', 'observada', 'excel'].includes(r.st);
+  const xlTot = sum(r => r.st === 'excel'), xlN = rows.filter(r => r.st === 'excel').length, xlP = rows.filter(r => r.st === 'excel_pend');
   const total = sum(valid), ap = sum(r => r.st === 'aprobada'), pe = sum(r => r.st === 'pendiente'), ob = sum(r => r.st === 'observada');
   const fuera = rows.filter(r => r.st === 'fuera').reduce((a, r) => a + r.it.monto, 0);
   const borr = rows.filter(r => r.st === 'borrador');
   const pact = rows.filter(r => r.st === 'pago_pendiente').reduce((a, r) => a + r.it.comision, 0);
   let html = `<div class="kpis">
-    <div class="kpi"><span class="k-l"><span class="emo" aria-hidden="true">💰</span> Comisión del <span class="nw">mes${qm('comMes')}</span></span><span class="k-v">${fm(total)}</span><span class="k-s">${esc(mesLabel(mes))}${esp ? ' · ' + esc(esp) : ' · todo el equipo'}</span></div>
+    <div class="kpi"><span class="k-l"><span class="emo" aria-hidden="true">💰</span> Comisión del <span class="nw">mes${qm('comMes')}</span></span><span class="k-v">${fm(total)}</span><span class="k-s">${esc(mesLabel(mes))}${esp ? ' · ' + esc(esp) : ' · todo el equipo'}${xlTot ? `<br>Incluye ${fm(xlTot)} del Excel` : ''}</span></div>
     <div class="kpi"><span class="k-l"><span class="emo" aria-hidden="true">✅</span> Aprobada</span><span class="k-v">${fm(ap)}</span><span class="k-s">Revisada por la responsable</span></div>
     <div class="kpi${pe ? ' attn' : ''}"><span class="k-l"><span class="emo" aria-hidden="true">🔍</span> Por revisar</span><span class="k-v">${fm(pe)}</span><span class="k-s">Pendiente de aprobación</span></div>
     <div class="kpi"><span class="k-l"><span class="emo" aria-hidden="true">📝</span> Observada</span><span class="k-v">${fm(ob)}</span><span class="k-s">Con algo para corregir</span></div>
@@ -2285,21 +2359,22 @@ function renderComisiones() {
   const vis = rows.filter(r => filtro === 'pagados' ? !r.it.pendiente : filtro === 'pactados' ? r.it.pendiente : true);
   const hayRef = vis.some(r => r.it.pendiente);
   if (rows.length && !vis.length) html += `<div class="empty"><h3>${filtro === 'pactados' ? 'No hay pactados sin pagar' : 'No hay gestiones pagadas'} en ${esc(mesLabel(mes))}</h3><p>Cambiar el filtro «Pago» para ver el resto.</p></div>`;
+  if (xlN || xlP.length) html += `<div class="refnote"><b>${xlN + xlP.length} ${xlN + xlP.length === 1 ? 'cobro figura' : 'cobros figuran'} en el Excel de seguimiento y no ${xlN + xlP.length === 1 ? 'está cargado' : 'están cargados'} en la página.</b> Aparecen con la etiqueta «Del Excel» y suman a la comisión del mes. ${esResp() ? '' : 'Cargar la entrevista y el pago en el checklist hace que cuenten también en el semáforo y en el seguimiento.'}${xlP.length ? ` ${xlP.length === 1 ? 'Hay 1 cobro' : `Hay ${xlP.length} cobros`} del Excel sin chequear (${fm(xlP.reduce((a, r) => a + r.it.comision, 0))} de comisión): se muestran pero no suman hasta que se marcan como chequeados en el Excel.` : ''}</div>`;
   if (!rows.length) html += `<div class="empty"><h3>Sin incrementos ni ahorros en ${esc(mesLabel(mes))}</h3><p>Acá se listan los incrementos de cuota y los ahorros del mes, con la comisión que generan. Cuentan las gestiones hechas dentro del plazo de ${S.aj.plazoMeses === 1 ? 'un mes' : S.aj.plazoMeses + ' meses'} desde la entrevista.</p></div>`;
   else if (vis.length) html += `<section class="card"><div class="card-h"><h3><span class="emo" aria-hidden="true">📋</span> Detalle de gestiones</h3><p>Cada gestión cuenta en el mes en que el cliente pagó, si es dentro del plazo de un mes. Lo pactado aparece en el mes de la fecha pactada hasta que se pague. Los borradores no suman hasta que se finaliza la entrevista. <b>Toca una fila para ver cómo se calculó.</b>${borr.length ? ` Hay ${borr.length} en borrador.` : ''}</p></div>
     ${hayRef ? `<div class="refnote"><b>Los pactados sin pagar son solo de referencia.</b> Muestran lo que se podría cobrar si el cliente paga dentro del plazo. No forman parte de la comisión del mes hasta que se carga el pago.</div>` : ''}<div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Cliente</th>${esp ? '' : '<th>Asesor OB</th>'}<th>Concepto</th><th class="n">Monto</th><th class="n">Comisión</th><th>Estado</th></tr></thead><tbody>
-    ${vis.map(r => `<tr class="clk${r.it.pendiente ? ' ref' : ''}" data-id="${esc(r.e.id)}" tabindex="0"><td class="mono">${fdc(r.it.mesCom || r.it.fecha)}</td><td>${esc(r.e.cliente || '—')}</td>${esp ? '' : `<td>${esc(r.e.especialista || '—')}</td>`}<td><span>${esc(r.it.concepto)}${r.it.pendiente ? `<br><small class="muted">Pago pactado para el ${fd(r.it.fecha)} · acordado el ${fd(r.it.acuerdo)}</small>` : r.it.acuerdo && r.it.acuerdo !== r.it.fecha ? `<br><small class="muted">Pagado el ${fd(r.it.fecha)} · acordado el ${fd(r.it.acuerdo)}</small>` : ''}</span></td><td class="n">${montoHtml(r.it)}</td><td class="n"><span>${r.it.pendiente ? `(${fm(r.it.comision)})<br><small class="muted">referencia</small>` : fm(r.it.comision)}${r.it.recorte ? `<br><small class="muted">tope</small>` : ''}</span></td><td>${chip(r.st)}</td></tr>`).join('')}
+    ${vis.map(r => `<tr${r.it.xl ? ' class="xlrow"' : ` class="clk${r.it.pendiente ? ' ref' : ''}" data-id="${esc(r.e.id)}" tabindex="0"`}><td class="mono">${fdc(r.it.mesCom || r.it.fecha)}</td><td>${esc(r.e.cliente || '—')}${r.it.xl && r.it.alta ? `<br><small class="muted">Alta ${fd(r.it.alta)}</small>` : ''}</td>${esp ? '' : `<td>${esc(r.e.especialista || '—')}</td>`}<td><span>${esc(r.it.concepto)}${r.it.pendiente ? `<br><small class="muted">Pago pactado para el ${fd(r.it.fecha)} · acordado el ${fd(r.it.acuerdo)}</small>` : r.it.acuerdo && r.it.acuerdo !== r.it.fecha ? `<br><small class="muted">Pagado el ${fd(r.it.fecha)} · acordado el ${fd(r.it.acuerdo)}</small>` : ''}</span></td><td class="n">${montoHtml(r.it)}</td><td class="n"><span>${r.it.pendiente ? `(${fm(r.it.comision)})<br><small class="muted">referencia</small>` : fm(r.it.comision)}${r.it.recorte ? `<br><small class="muted">tope</small>` : ''}</span></td><td>${chip(r.st)}</td></tr>`).join('')}
     </tbody></table></div></section>`;
   out.innerHTML = html; etiquetar(out);
 }
 async function exportarCsv() {
   if (!S.dl) return;
   const mes = $('#fc_mes').value; const esp = $('#fc_esp').value;
-  const rows = filasComision(mes, esp);
-  const ST = {pendiente: 'Por revisar', aprobada: 'Aprobada', observada: 'Observada', fuera: 'Fuera de plazo', borrador: 'Borrador', pago_pendiente: 'Pactado, falta el pago'};
+  const rows = filasComision(mes, esp, true);
+  const ST = {excel: 'Del Excel (no cargado en la página)', excel_pend: 'Del Excel, sin chequear', pendiente: 'Por revisar', aprobada: 'Aprobada', observada: 'Observada', fuera: 'Fuera de plazo', borrador: 'Borrador', pago_pendiente: 'Pactado, falta el pago'};
   const q = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const lines = [['Asesor OB','Sucursal','Fecha acuerdo','Fecha pago','Cliente','DNI','Asesor','Concepto','Monto (pesos)','Moneda','Monto en dólares','Cotización dólar Spazios','Porcentaje','Comisión','Estado','Fecha entrevista','Vence plazo','Semáforo','Semáforo %'].join(';')];
-  for (const r of rows) lines.push([r.e.especialista, r.e.sucursal, fd(r.it.acuerdo || r.it.fecha), r.it.pendiente ? '' : fd(r.it.fecha), r.e.cliente, r.e.dni, r.e.asesor, r.it.concepto, r.it.monto, r.it.moneda === 'MIX' ? `Pesos (${r.it.ars}) y dólares` : r.it.moneda === 'USD' ? 'Dólares' : 'Pesos', r.it.moneda !== 'ARS' && r.it.usd ? r.it.usd : '', r.it.moneda !== 'ARS' && r.it.usd ? COT.format(r.it.cot || 0) : '', r.pct + '%', r.it.comision, ST[r.st] || r.st, fd(r.e.fecha), fd(r.lim), (() => { const sm = semaforo(r.e); return sm ? SEM_COL[sm.color][1] : ''; })(), semaforo(r.e)?.pct ?? ''].map(q).join(';'));
+  for (const r of rows) lines.push([r.e.especialista, r.e.sucursal, fd(r.it.acuerdo || r.it.fecha), r.it.pendiente ? '' : fd(r.it.fecha), r.e.cliente, r.e.dni, r.e.asesor, r.it.concepto, r.it.monto, r.it.moneda === 'MIX' ? `Pesos (${r.it.ars}) y dólares` : r.it.moneda === 'USD' ? 'Dólares' : 'Pesos', r.it.moneda !== 'ARS' && r.it.usd ? r.it.usd : '', r.it.moneda !== 'ARS' && r.it.usd ? COT.format(r.it.cot || 0) : '', r.pct + '%', r.it.comision, ST[r.st] || r.st, fd(r.e.fecha), fd(r.lim), r.it.xl ? '' : (() => { const sm = semaforo(r.e); return sm ? SEM_COL[sm.color][1] : ''; })(), r.it.xl ? '' : semaforo(r.e)?.pct ?? ''].map(q).join(';'));
   try { await S.dl.save({filename: `comisiones-onboarding-${mes}${esp ? '-' + norm(esp).replace(/[^a-z0-9ñáéíóú]+/g, '-') : ''}.csv`, data: '﻿' + lines.join('\r\n')}); toast('Archivo guardado.'); }
   catch (e) { if (e?.code === 'declined') return; toast(e?.code === 'rate_limited' ? 'Ya hay una descarga esperando confirmación.' : 'No se pudo descargar el archivo en esta vista.', 'bad'); }
 }
@@ -2800,6 +2875,16 @@ function datosDe(nom, mes) {
   const okImp = delMes.filter(e => resultado(e.checklist).est === 'ok').length, nImp = delMes.length;
   const vref = S.E.filter(e => norm(e.especialista) === norm(nom)).flatMap(e => (e.ventasRef || []).filter(v => (v.fecha || '').slice(0, 7) === mes));
   const out = {cli: cli.size, inc, aho, big, rec, pal, nImp, okImp, imp: nImp >= 3 ? Math.round(okImp / nImp * 100) : null, vref};
+  if (xlCubre(mes)) {
+    let usa = false;
+    for (const x of xlNoCargados(nom, mes)) { if (x.ok === false) continue; const t = xlTipo(x.k);
+      if (t === 'venta') { out.vref = [...out.vref, {cliente: x.c, fecha: x.p || x.a, ref: true}]; usa = true; continue; }
+      if (!['ahorro', 'incremento', 'mixto'].includes(t) || !(x.m > 0)) continue;
+      if (x.a && x.p && diffDays(x.a, x.p) > 31) continue;
+      cli.add('xl:' + sinAc(x.c)); out.rec += x.m; usa = true;
+      if (t !== 'ahorro') out.inc++; if (t !== 'incremento') { out.aho++; if (x.m >= 1000000) out.big++; } }
+    out.cli = cli.size; out.ref = usa; return out;
+  }
   const R = refDe(nom, mes);
   if (R) { let usa = false; for (const k of ['cli', 'inc', 'aho', 'big', 'rec']) if ((R[k] || 0) > out[k]) { out[k] = R[k]; usa = true; }
     if ((R.vref || 0) > vref.length) { out.vref = [...vref, ...Array.from({length: R.vref - vref.length}, () => ({cliente: 'Venta (Excel)', fecha: mes + '-01', ref: true}))]; usa = true; }
@@ -3008,7 +3093,7 @@ function logrosPersona(nom, anio) {
     <p class="lg-lema"><small>Lema de ${sig}</small>«${LEMAS[+mes.slice(5, 7) - 1]}»</p></div></div></section>`;
   if (yo) h += guiaLogros(nom);
   const lista = ds => `<ul class="dsf">${ds.map(d => filaDesafio(d, L)).join('')}</ul>`;
-  h += `<section class="card"><div class="card-h"><h3>${EM('🎯')}Desafíos de ${mesN}</h3><p>Se calculan solos con lo que se carga en el checklist. Los cobros cuentan en el mes del pago, dentro del plazo.${L.ref ? ' <b>Este mes incluye cobros del Excel de seguimiento como referencia.</b>' : ''}</p></div>
+  h += `<section class="card"><div class="card-h"><h3>${EM('🎯')}Desafíos de ${mesN}</h3><p>Se calculan solos con lo que se carga en el checklist. Los cobros cuentan en el mes del pago, dentro del plazo.${L.ref ? ' <b>Este mes incluye cobros del Excel de seguimiento que no están cargados en la página.</b>' : ''}</p></div>
     ${L.jefa ? `<h4 class="lg-grp">${yo ? 'Tuyos' : 'Personales'} · meta a la mitad</h4>${lista(L.ds.filter(d => !d.eq))}<h4 class="lg-grp">Del equipo</h4>${lista(L.ds.filter(d => d.eq))}` : lista(L.ds)}</section>`;
   h += `<div class="lg-gold"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="gold" fill="#E0A100" stroke="#8A6300" stroke-width="1.4">${ESTRELLA}</g></svg><span><b>Estrella dorada · Venta por referido.</b> ${L.vref.length ? `${yo ? '¡La tienes!' : '¡Ganada!'} ${L.vref.length} ${L.vref.length === 1 ? 'venta' : 'ventas'} por referido este mes.` : 'Se gana con una venta a un cliente que llegó referido. Se registra desde la entrevista del cliente que lo refirió.'}</span></div>`;
   const anios = []; for (let y = +primerMes().slice(0, 4); y <= +mes.slice(0, 4); y++) anios.push(y);
@@ -3578,6 +3663,7 @@ function renderAjustes() {
       <section class="card"><div class="card-h"><h3><span class="emo" aria-hidden="true">🧑‍💼</span> Asesores de ventas</h3><p>Un nombre por línea.</p></div><textarea id="a_asesores" aria-label="Asesores de ventas">${esc((a.asesores || []).join('\n'))}</textarea></section>
       <section class="card"><div class="card-h"><h3><span class="emo" aria-hidden="true">🏢</span> Sucursales</h3><p>Una por línea. La primera es la predeterminada.</p></div><textarea id="a_suc" aria-label="Sucursales">${esc((a.sucursales || []).join('\n'))}</textarea></section>
     </div>
+    ${xlCardHtml()}
     <section class="card"><div class="card-h"><h3><span class="emo" aria-hidden="true">🔒</span> PIN de la responsable</h3><p>Se pide al elegir «Soy la responsable». Queda recordado 12 horas en cada navegador.</p></div>
       <div class="grid-f"><div class="field"><label for="a_pin0">PIN actual</label><input type="password" id="a_pin0" inputmode="numeric" maxlength="6" autocomplete="current-password" class="mono"></div><div class="field"><label for="a_pin1">PIN nuevo</label><input type="password" id="a_pin1" inputmode="numeric" maxlength="6" autocomplete="new-password" class="mono"></div>
       <div class="field"><label for="a_pin2">Repetir el PIN</label><input type="password" id="a_pin2" inputmode="numeric" maxlength="6" autocomplete="new-password" class="mono"></div></div>
@@ -3675,12 +3761,13 @@ function bindGeneral() {
     const row = ev.target.closest('.erow, tr.clk, li.clk'); if (row && !row.closest('#drawer')) { abrirDetalle(row.dataset.id, null, !!row.closest('#com-out')); return; }
     if (ev.target.closest('#kpiRev')) { S.f.ent = {...S.f.ent, est: 'pendiente', per: '', esp: $('#fp_esp').value}; $('#fe_est').value = 'pendiente'; setTab('entrevistas'); return; }
     if (ev.target.closest('#btnAj')) guardarAjustes();
+    if (ev.target.closest('#btnXl')) importarXl();
     if (ev.target.closest('#btnPin')) cambiarPin();
     if (ev.target.closest('#btnDolar')) guardarDolar();
     if (ev.target.closest('#btnCsv')) exportarCsv();
   });
   document.addEventListener('keydown', ev => { if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('tr.clk, li.clk')) { ev.preventDefault(); abrirDetalle(ev.target.dataset.id, null, !!ev.target.closest('#com-out')); } });
-  $('#v-ajustes').addEventListener('input', ev => { if (ev.target.id?.startsWith('a_pin') || ev.target.id?.startsWith('a_d')) return; S.ajDirty = true; $('#ajMsg').textContent = 'Cambios sin guardar.'; });
+  $('#v-ajustes').addEventListener('input', ev => { if (ev.target.id?.startsWith('a_pin') || ev.target.id?.startsWith('a_d') || ev.target.id?.startsWith('xl_')) return; S.ajDirty = true; $('#ajMsg').textContent = 'Cambios sin guardar.'; });
   $('#v-ajustes').addEventListener('focusout', ev => { if (['a_min', 'a_tope', 'a_metaMonto', 'a_sem1', 'a_sem2', 'a_sem3'].includes(ev.target.id)) ev.target.value = fmtIn(num(ev.target.value)); });
   $('#fe_q').addEventListener('input', ev => { S.f.ent.q = ev.target.value; renderEntrevistas(); });
   $('#fe_esp').addEventListener('change', ev => { S.f.ent.esp = ev.target.value; renderEntrevistas(); });
@@ -3881,6 +3968,7 @@ async function conectar() {
   S.uid = lsGet('onb_uid', null); if (!S.uid) { S.uid = 'web_' + gid() + gid(); lsSet('onb_uid', S.uid); }
   S.conectado = true;
   db.doc('ajustes/general').onSnapshot(s => { S.aj = {...DEF_AJ, ...(s.exists ? clone(s.data()) : {})}; S.ajCargado = true; renderAll(); revisarIdentidad(); }, () => { S.sinDb = true; S.errorDb = 'No se pudo conectar con Supabase. Revisar la URL y la clave de config.js, y que se haya ejecutado el archivo supabase.sql.'; renderAll(); });
+  db.doc('ajustes/excel').onSnapshot(s => { S.xl = s.exists ? clone(s.data()) : null; renderFiltros(); if (['comisiones', 'logros', 'ajustes'].includes(S.tab)) renderVista(); }, () => {});
   db.doc('ajustes/logros').onSnapshot(s => { S.lgRef = s.exists ? clone(s.data()) : null; if (S.tab === 'logros') renderLogros(); }, () => {});
   db.collection('dolar').where('fecha', '>=', monthsBack(15)[14] + '-01').onSnapshot(sn => { S.dolar = sn.docs.map(d => clone(d.data())).filter(x => x.fecha && x.ingreso > 0).sort((a, b) => a.fecha.localeCompare(b.fecha)); for (const g of S.gest) recalcG(g); renderAll(); }, () => {});
   await cargarPinInfo();
